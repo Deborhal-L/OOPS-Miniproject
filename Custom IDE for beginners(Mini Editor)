@@ -1,0 +1,120 @@
+import java.io.*;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+/**
+ * DeviceServer - listens for controller connections and accepts text commands.
+ * Protocol (simple text lines):
+ *  - TURN_ON
+ *  - TURN_OFF
+ *  - STATUS
+ *  - SET <key> <value>
+ *  - GET <key>
+ *  - QUIT  (close client connection)
+ *
+ * This server simulates a device (no real hardware).
+ */
+public class DeviceServer {
+    private final int port;
+    private final Map<String, String> settings = new ConcurrentHashMap<>();
+    private volatile boolean powered = false;
+
+    private ExecutorService pool = Executors.newCachedThreadPool();
+
+    public DeviceServer(int port) {
+        this.port = port;
+        // default settings
+        settings.put("mode", "auto");
+        settings.put("level", "5");
+    }
+
+    public void start() throws IOException {
+        try (ServerSocket serverSocket = new ServerSocket(port)) {
+            System.out.println("DeviceServer listening on port " + port);
+            while (true) {
+                Socket client = serverSocket.accept();
+                pool.submit(new ClientHandler(client));
+            }
+        } finally {
+            pool.shutdown();
+        }
+    }
+
+    private class ClientHandler implements Runnable {
+        private final Socket socket;
+        ClientHandler(Socket socket) { this.socket = socket; }
+
+        @Override
+        public void run() {
+            String clientInfo = socket.getRemoteSocketAddress().toString();
+            System.out.println("Connected: " + clientInfo);
+            try (
+                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream()));
+                BufferedWriter out = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream()))
+            ) {
+                out.write("WELCOME DeviceServer\n");
+                out.flush();
+
+                String line;
+                while ((line = in.readLine()) != null) {
+                    line = line.trim();
+                    if (line.isEmpty()) continue;
+                    System.out.println("[" + clientInfo + "] Command: " + line);
+                    String response = handleCommand(line);
+                    out.write(response + "\n");
+                    out.flush();
+                    if ("GOODBYE".equals(response) || "BYE".equals(response)) break;
+                }
+            } catch (IOException e) {
+                System.err.println("Client " + clientInfo + " disconnected (error): " + e.getMessage());
+            } finally {
+                try { socket.close(); } catch (IOException ignored) {}
+                System.out.println("Disconnected: " + clientInfo);
+            }
+        }
+    }
+
+    private synchronized String handleCommand(String cmdLine) {
+        String[] parts = cmdLine.split("\\s+", 3);
+        String cmd = parts[0].toUpperCase(Locale.ROOT);
+
+        switch (cmd) {
+            case "TURN_ON":
+                if (powered) return "ALREADY_ON";
+                powered = true;
+                return "OK TURNED_ON";
+            case "TURN_OFF":
+                if (!powered) return "ALREADY_OFF";
+                powered = false;
+                return "OK TURNED_OFF";
+            case "STATUS":
+                return String.format("STATUS power=%s settings=%s", powered ? "ON" : "OFF", settings.toString());
+            case "SET":
+                if (parts.length < 3) return "ERR Usage: SET <key> <value>";
+                settings.put(parts[1], parts[2]);
+                return "OK SET " + parts[1] + "=" + parts[2];
+            case "GET":
+                if (parts.length < 2) return "ERR Usage: GET <key>";
+                return settings.getOrDefault(parts[1], "NULL");
+            case "QUIT":
+            case "EXIT":
+                return "GOODBYE";
+            default:
+                return "ERR Unknown command: " + cmd;
+        }
+    }
+
+    public static void main(String[] args) {
+        int port = 5000;
+        if (args.length >= 1) {
+            try { port = Integer.parseInt(args[0]); } catch (NumberFormatException ignored) {}
+        }
+        DeviceServer server = new DeviceServer(port);
+        try {
+            server.start();
+        } catch (IOException e) {
+            System.err.println("Failed to start server: " + e.getMessage());
+        }
+    }
+}
